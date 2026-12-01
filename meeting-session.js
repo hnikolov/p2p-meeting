@@ -28,8 +28,25 @@ const DISCONNECTED_GRACE_MS = 5000;
 const CONNECT_DEADLINE_MS = 30000;
 const CONNECT_DEADLINE_JITTER_MS = 5000;
 
+// Opus fmtp params describe what the *receiver* wants, so adding them to our outgoing
+// description asks the other side for stereo, music-grade Opus (browsers default to mono ~32 kbps).
+// The actual send rate is still capped by the sender's encodings[0].maxBitrate (UI setting).
+const OPUS_RECEIVE_PARAMS = ['stereo=1', 'sprop-stereo=1', 'maxaveragebitrate=510000'];
+
+export function tuneOpusSdp(sdp) {
+  const rtpmap = sdp.match(/a=rtpmap:(\d+) opus\/48000\/2/i);
+  if (!rtpmap) return sdp;
+
+  const fmtpLine = new RegExp(`^(a=fmtp:${rtpmap[1]} )(.*)$`, 'm');
+  return sdp.replace(fmtpLine, (line, prefix, params) => {
+    const keys = params.split(';').map(param => param.split('=')[0].trim());
+    const missing = OPUS_RECEIVE_PARAMS.filter(param => !keys.includes(param.split('=')[0]));
+    return missing.length ? `${prefix}${[params, ...missing].join(';')}` : line;
+  });
+}
+
 function toPlainDescription(description) {
-  return { type: description.type, sdp: description.sdp };
+  return { type: description.type, sdp: tuneOpusSdp(description.sdp) };
 }
 
 /**

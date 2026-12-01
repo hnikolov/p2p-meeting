@@ -38,6 +38,34 @@ There are two relevant layers:
 | `jitter`                      | Network        | Incoming | Packet-arrival variation in seconds            |
 | `packetsLost`                 | Network        | Incoming | Number of lost audio packets                   |
 
+## Opus SDP parameters
+
+Opus `a=fmtp` parameters describe what a peer wants to **receive**. `tuneOpusSdp()` in `meeting-session.js`
+adds them to every outgoing description, so each side asks the other for stereo, music-grade Opus. They are
+optional hints: older app versions still interoperate.
+
+| Parameter | Status | Effect |
+|---|---|---|
+| `stereo=1`, `sprop-stereo=1` | Added by the app | Without `stereo=1` in the remote SDP, Chrome encodes **mono** even from a 2-channel source. With it, the encoder sends stereo packets (verified by the tests). In libwebrtc a stereo encoder also runs Opus in *audio* (music) mode instead of VoIP mode. |
+| `maxaveragebitrate=510000` | Added by the app | Receiver-side ceiling at the Opus maximum. The actual rate is set by the sender's `encodings[0].maxBitrate` (the "Bitrate Ceiling" select). In Chrome, `maxBitrate` alone already drives the rate (the tests measure ~256 kbps with or without this parameter); it is kept so no receiver-side default limit applies. |
+| `useinbandfec=1` | Browser default | Already present in Chrome and Firefox offers. Only active when packet loss is reported. |
+| `usedtx` | Off (default) | Kept off: DTX would cut quiet passages of music. |
+| `opusposition=music` | Not used | Not a real parameter (not in RFC 7587, ignored by browsers). |
+
+Notes:
+
+- Stereo capture in Chrome needs **Echo Cancellation off** (with AEC on, capture is mono) and Channels = Stereo.
+- **Stereo is transmitted, mono is played (Chrome, accepted).** Chrome hands a received stereo track to JavaScript
+  (`createMediaStreamSource`, `MediaStreamTrackProcessor`) as **1 channel**, even though the packets are stereo
+  (observed in the tests, headless and headed). The remote audio graph (EQ/volume, see
+  [remote-audio-output.md](remote-audio-output.md)) uses `createMediaStreamSource`, so a Chrome listener hears a
+  mono downmix.
+  - This does **not** limit audio quality: the stereo setting still makes the encoder run in music mode at the
+    selected bitrate (up to 256 kbps). Only the channel count is reduced at playback.
+  - Accepted for now: the intended source is guitar, a mono instrument, and users care about quality, not channel count.
+  - Future work: real stereo playback would likely require bypassing Web Audio for remote audio (e.g. playing the
+    track directly in the sink element when EQ/volume are neutral), verified by a listening test with a hard-panned source.
+
 ## Video Settings
 
 | Attribute                       | Layer          | Stream   | Description                                             |

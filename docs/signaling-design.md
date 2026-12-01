@@ -50,6 +50,7 @@ rooms/{room}/signals/{fromId}/{toId}/{push} { description: {type, sdp} } | { can
 - `polite = selfId > remoteId`. Push keys are chronological, so the later joiner is polite.
 - Only the impolite side makes the first offer; the polite side's tracks go into its answer. Later renegotiations (ICE restarts) may come from either side, and offer collisions are resolved by the pattern: the polite side rolls back, the impolite side ignores the incoming offer.
 - Incoming messages are processed strictly in send order through one promise chain.
+- Outgoing descriptions pass through `tuneOpusSdp()`, which adds `stereo=1;sprop-stereo=1;maxaveragebitrate=510000` to the Opus fmtp line (receive preferences; see "Opus SDP parameters" in [audio-video-parameters.md](audio-video-parameters.md)). This is not a breaking change: fmtp params are optional.
 
 Reference: https://developer.mozilla.org/en-US/docs/Web/API/WebRTC_API/Perfect_negotiation
 

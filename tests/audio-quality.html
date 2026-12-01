@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RUNNING</title>
+  <style>
+    body { font: 14px/1.5 system-ui, sans-serif; margin: 2rem; background: #111; color: #ddd; }
+    li.pass::marker { content: '✔  '; color: #3c3; }
+    li.fail::marker { content: '✘  '; color: #f44; }
+    li small { color: #999; display: block; }
+  </style>
+</head>
+<body>
+  <h1>Audio quality tests</h1>
+  <p>Opus SDP tuning (unit) and a local loopback call (integration). Needs internet: <code>meeting-session.js</code> loads the Firebase SDK.</p>
+  <ul id="results"></ul>
+  <p id="summary"></p>
+  <script type="module" src="audio-quality.test.js"></script>
+</body>
+</html>

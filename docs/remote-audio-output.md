@@ -58,6 +58,13 @@ module-level `remoteAudioGraph`:
   playing `mediaStreamDestination.stream`. This is the **only** element whose
   `setSinkId()` call has any audible effect.
 
+**Playback is mono in Chrome.** The sender transmits stereo Opus (see "Opus SDP
+parameters" in [audio-video-parameters.md](audio-video-parameters.md)), but
+Chrome delivers the received track to `createMediaStreamSource()` as 1 channel,
+so this graph plays a mono downmix. Audio quality (music mode, bitrate) is not
+affected. This is accepted for now (guitar is a mono source); real stereo
+playback is future work.
+
 ## Output device selection
 
 - `populateSpeakerOutputs()` enumerates `audiooutput` devices and adds them to

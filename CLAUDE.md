@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Overview
 
-Two-person WebRTC video call app in vanilla HTML/CSS/JS (no build step, no package.json, no tests, no linter). Firebase Realtime Database is the only backend and carries signaling only; media is peer-to-peer. Deployed as a static site on GitHub Pages (https://hnikolov.github.io/p2p-meeting) and installable as a PWA.
+Two-person WebRTC video call app in vanilla HTML/CSS/JS (no build step, no package.json, no linter; one browser test page, see "Running tests"). Firebase Realtime Database is the only backend and carries signaling only; media is peer-to-peer. Deployed as a static site on GitHub Pages (https://hnikolov.github.io/p2p-meeting) and installable as a PWA.
 
 ## Running locally
 
@@ -18,6 +18,18 @@ Testing a call needs two browser tabs/devices entering the same room key. The se
 
 Debug overlays in the running app: `D` = WebRTC stats HUD ([WebRTCDebugger.js](WebRTCDebugger.js)), `F` = room signaling panel showing the Firebase room tree ([RoomSignalDebugger.js](RoomSignalDebugger.js)).
 
+## Running tests
+
+```bash
+python tests/run_tests.py   # headless Chrome/Edge; prints PASS/FAIL per test, exit code 0 = all passed
+```
+
+- The runner serves the repo on a free port, opens [tests/audio-quality.html](tests/audio-quality.html) headless, and receives the results by POST. It finds Chrome/Edge in the standard install locations; set `CHROME_PATH` to use another binary.
+- Manual run: serve the folder (`python -m http.server 8000`) and open `http://localhost:8000/tests/audio-quality.html`.
+- Needs internet (`meeting-session.js` imports the Firebase SDK from gstatic) and a Chromium browser (the loopback tests use encoded insertable streams).
+- Covered: `tuneOpusSdp()` unit tests, and a local two-`RTCPeerConnection` loopback call (no Firebase, no mic) that checks the negotiated Opus fmtp, the stereo flag of the sent Opus packets, the send bitrate, and a mono negative control without tuning.
+- Run the tests after changing `meeting-session.js` SDP handling or audio sender settings. Test files are not app files: do not add them to `ASSETS` in `sw.js`.
+
 ## Architecture
 
 - [index.html](index.html) — all markup and CSS (inline). Loads the two debugger scripts as classic globals, then `app.js` as a module.
@@ -28,6 +40,7 @@ Debug overlays in the running app: `D` = WebRTC stats HUD ([WebRTCDebugger.js](W
   - The `RTCPeerConnection` is created only once both members are present.
   - W3C perfect negotiation: identical code on both sides, `polite = selfId > remoteId`; incoming signals are processed in order through one promise chain.
   - Recovery ladder: ICE restart after >5 s `disconnected`/`failed`, then full rejoin with a new `peerId` if not connected 30 s (+jitter) later. When the remote leaves, stay in the room.
+  - Outgoing descriptions pass through `tuneOpusSdp()`, which adds `stereo=1;sprop-stereo=1;maxaveragebitrate=510000` to the Opus fmtp (what this peer wants to receive). See "Opus SDP parameters" in [docs/audio-video-parameters.md](docs/audio-video-parameters.md).
 - [sw.js](sw.js) — network-first for same-origin files (both peers must run the same protocol version), cache is the offline fallback. Cross-origin requests (Firebase SDK from gstatic) are not intercepted.
 
 ## Working rules
