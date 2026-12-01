@@ -42,13 +42,15 @@ When debugging a PWA issue, do not assume the app is failing because of the UI o
 
 3. Inspect the service worker lifecycle
    - Check `install`, `activate`, and `fetch` handlers in `sw.js`.
-   - Confirm the cache version is updated when the app changes.
+   - Confirm `CACHE_NAME` in `sw.js` is bumped together with `APP_VERSION` in `app.js`.
+   - Every app file must be listed in `ASSETS` (precached with `cache: 'reload'`), otherwise it is missing offline.
    - Make sure old caches are cleaned up after activation.
 
 4. Check update behavior
    - A new deploy may not appear immediately if the old service worker remains active.
    - Refresh once after deployment to trigger activation.
    - Ensure `self.skipWaiting()` and `clients.claim()` are used appropriately for the desired experience.
+   - The `fetch` handler is network-first so that both peers run the same code: the signaling protocol is not compatible across versions (v0.5.x vs v0.6.x). When upgrading from the old v0.5.x cache-first worker, the first load is still served by it, so reload once more.
 
 5. Look for stale cache symptoms
    - Old HTML, JS, or icons showing after a deploy
@@ -74,7 +76,7 @@ The assistant should pay special attention to:
 - `CACHE_NAME` and asset versioning in `sw.js`
 - the `install` event and `cache.addAll()` behavior
 - the `activate` event and old-cache deletion logic
-- the `fetch` event and cache-first logic
+- the `fetch` event's network-first logic for same-origin GETs (the cache is only the offline fallback; cross-origin Firebase SDK requests are not intercepted)
 - `manifest.json` metadata and icon definitions
 - root/entry-page install semantics for static HTML apps
 
@@ -96,6 +98,7 @@ The assistant should recognize these patterns:
 - service worker keeps serving old cached resources
 - app is opened via `file://` and behaves inconsistently
 - install behavior differs between Android Chrome and iOS Safari
+- two peers cannot connect because one runs an older version (offline cache or an old worker still in control)
 
 ## Example prompts this skill is designed for
 
