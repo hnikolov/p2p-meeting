@@ -1,4 +1,4 @@
-const CACHE_NAME = 'p2p-meeting-v0.6.2';
+const CACHE_NAME = 'p2p-meeting-v0.7.0';
 const ASSETS = [
   './',
   './index.html',

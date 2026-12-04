@@ -272,7 +272,7 @@ body {
   padding: 10px 12px;
   border-radius: 6px;
   border: 1px solid #5f6368;
-  background: #202124;
+  background: #2d2e31;
   color: white;
   font-size: 14px;
   text-overflow: ellipsis;
@@ -298,6 +298,47 @@ body {
 }
 .device-advanced-select {
   min-height: 42px;
+}
+
+/* Microphone panel: Input 1 / Input 2 labels and the Mix rows (Input 2 on) */
+#microphoneDeviceSelector {
+  max-height: calc(var(--app-vh, 100vh) - 120px);
+  overflow-y: auto;
+}
+.device-input-label {
+  color: #e8eaed;
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: -6px;
+}
+.mix-grid {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px 10px;
+  color: #dfe1e5;
+  font-size: 13px;
+}
+.mix-grid input[type="range"] {
+  accent-color: #1a73e8;
+  min-width: 0;
+}
+.mix-label {
+  font-weight: 600;
+}
+.mix-mute-btn {
+  background: transparent;
+  color: #dfe1e5;
+  border: 1px solid #5f6368;
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.mix-mute-btn[data-muted="true"] {
+  background: #ea4335;
+  border-color: #ea4335;
+  color: #fff;
 }
 
 .device-range-row {
@@ -805,16 +846,46 @@ button {
     <div id="microphoneDeviceSelector" class="device-selector-card">
         <h3 class="device-section-header">Microphone</h3>
 
+        <label class="device-input-label" for="audioSource">Input 1 (voice)</label>
         <div class="device-row device-row-compact" style="justify-content: stretch;">
           <div class="device-select-wrap device-select-wrap-wide" style="width: 100%;">
             <select id="audioSource" class="device-select"></select>
           </div>
         </div>
 
-        <div class="device-toggle-row">
+        <div id="voiceFilterToggles" class="device-toggle-row">
           <label class="device-toggle"><input type="checkbox" checked> Echo Cancel</label>
           <label class="device-toggle"><input type="checkbox" checked> Noise Suppress</label>
           <label class="device-toggle"><input type="checkbox" checked> Auto Gain</label>
+        </div>
+
+        <label class="device-input-label" for="musicSource">Input 2 (music)</label>
+        <div class="device-row device-row-compact" style="justify-content: stretch;">
+          <div class="device-select-wrap device-select-wrap-wide" style="width: 100%;">
+            <select id="musicSource" class="device-select"><option value="">Off</option></select>
+          </div>
+        </div>
+
+        <div id="musicInputControls" hidden>
+          <div id="musicFilterToggles" class="device-toggle-row">
+            <label class="device-toggle"><input type="checkbox"> Echo Cancel</label>
+            <label class="device-toggle"><input type="checkbox"> Noise Suppress</label>
+            <label class="device-toggle"><input type="checkbox"> Auto Gain</label>
+          </div>
+
+          <div class="mix-grid">
+            <span class="mix-label">Mix</span>
+            <span>Input 1</span>
+            <input id="voiceGain" type="range" min="0" max="200" step="5" value="100" aria-label="Input 1 gain">
+            <span id="voiceGainValue" class="device-range-value">100%</span>
+            <button id="voiceMuteBtn" class="mix-mute-btn" type="button" data-muted="false">Mute</button>
+
+            <span></span>
+            <span>Input 2</span>
+            <input id="musicGain" type="range" min="0" max="200" step="5" value="100" aria-label="Input 2 gain">
+            <span id="musicGainValue" class="device-range-value">100%</span>
+            <button id="musicMuteBtn" class="mix-mute-btn" type="button" data-muted="false">Mute</button>
+          </div>
         </div>
 
         <div class="device-grid">

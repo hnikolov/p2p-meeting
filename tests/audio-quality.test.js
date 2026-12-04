@@ -196,6 +196,145 @@ await test('Negative control: without tuning the encoder sends mono packets', ()
   return describe(untuned);
 });
 
+// ---------------------------------------------------------------- integration: dual input (local mix)
+// Same route as the app's local mixer (app.js, LOCAL MIXER): the call starts with the raw
+// Input 1 track; Input 2 on = per-input gain nodes into one MediaStreamDestination whose
+// track replaces the raw one on the sender; Input 2 off = the raw track goes back.
+// Input 1 is a 440 Hz tone, Input 2 a 1000 Hz tone; the receiver measures both.
+
+function toneTrack(ctx, hz) {
+  const osc = ctx.createOscillator();
+  osc.frequency.value = hz;
+  const destination = ctx.createMediaStreamDestination();
+  destination.channelCount = 1;
+  osc.connect(destination);
+  osc.start();
+  return destination.stream.getAudioTracks()[0];
+}
+
+// Returns the output track and the input nodes (kept referenced, as the app does in localMixer.inputs).
+function buildMixer(ctx, tracks) {
+  const destination = ctx.createMediaStreamDestination();
+  destination.channelCount = 1;
+  const inputs = tracks.map(track => {
+    const source = ctx.createMediaStreamSource(new MediaStream([track]));
+    const gain = ctx.createGain();
+    source.connect(gain).connect(destination);
+    return { source, gain };
+  });
+  return { track: destination.stream.getAudioTracks()[0], inputs };
+}
+
+// Level (dB) of the received audio at each frequency.
+function toneLevels(analyser, frequencies) {
+  const bins = new Float32Array(analyser.frequencyBinCount);
+  analyser.getFloatFrequencyData(bins);
+  const binHz = analyser.context.sampleRate / analyser.fftSize;
+  return frequencies.map(hz => bins[Math.round(hz / binHz)]);
+}
+
+async function measureDualInputCall() {
+  const sendCtx = new AudioContext({ sampleRate: 48000 });
+  const receiveCtx = new AudioContext({ sampleRate: 48000 });
+  const voiceTrack = toneTrack(sendCtx, 440);
+  const musicTrack = toneTrack(sendCtx, 1000);
+
+  const pc1 = new RTCPeerConnection();
+  const pc2 = new RTCPeerConnection();
+  pc1.onicecandidate = e => e.candidate && pc2.addIceCandidate(e.candidate);
+  pc2.onicecandidate = e => e.candidate && pc1.addIceCandidate(e.candidate);
+
+  const analyser = receiveCtx.createAnalyser();
+  analyser.fftSize = 4096;
+  analyser.smoothingTimeConstant = 0; // smoothing only advances on reads; read once per phase
+  const sinkEl = new Audio(); // Chrome only feeds a remote track to Web Audio while a media element plays it
+  sinkEl.muted = true;
+  let receiveSource; // keep a reference: an unreferenced source node can be garbage-collected (silence)
+  pc2.ontrack = e => {
+    sinkEl.srcObject = new MediaStream([e.track]);
+    sinkEl.play().catch(() => {});
+    receiveSource = receiveCtx.createMediaStreamSource(sinkEl.srcObject);
+    receiveSource.connect(analyser);
+  };
+
+  const sender = pc1.addTrack(voiceTrack, new MediaStream([voiceTrack]));
+  const toRemote = d => ({ type: d.type, sdp: tuneOpusSdp(d.sdp) });
+  await pc1.setLocalDescription();
+  await pc2.setRemoteDescription(toRemote(pc1.localDescription));
+  await pc2.setLocalDescription();
+  await pc1.setRemoteDescription(toRemote(pc2.localDescription));
+
+  const params = sender.getParameters();
+  params.encodings[0].maxBitrate = SEND_BITRATE_BPS;
+  await sender.setParameters(params);
+
+  const outbound = async () => {
+    const stats = await pc1.getStats();
+    return [...stats.values()].find(s => s.type === 'outbound-rtp' && s.kind === 'audio');
+  };
+  const phase = async () => {
+    await sleep(3000);
+    const start = await outbound();
+    await sleep(2000);
+    const end = await outbound();
+    const codec = (await pc1.getStats()).get(end.codecId);
+    return {
+      levels: toneLevels(analyser, [440, 1000]),
+      kbps: ((end.bytesSent - start.bytesSent) * 8) / (end.timestamp - start.timestamp),
+      fmtp: codec ? codec.sdpFmtpLine || '' : '',
+      maxBitrate: sender.getParameters().encodings[0].maxBitrate
+    };
+  };
+
+  const single = await phase();
+  const mixer = buildMixer(sendCtx, [voiceTrack, musicTrack]);
+  await sender.replaceTrack(mixer.track);
+  const mixed = await phase();
+  mixer.track.stop(); // as the app: stop the mixer output, then put the raw track back
+  await sender.replaceTrack(voiceTrack);
+  const off = await phase();
+
+  pc1.close();
+  pc2.close();
+  await sendCtx.close();
+  await receiveCtx.close();
+  return { single, mixed, off };
+}
+
+const dual = await measureDualInputCall().catch(error => ({ error }));
+const HEARD_DB = -50; // a tone at full scale lands around -10 dB; silence is below -100 dB
+const describeLevels = p => `440 Hz ${p.levels[0].toFixed(0)} dB, 1000 Hz ${p.levels[1].toFixed(0)} dB, ${p.kbps.toFixed(0)} kbps`;
+
+await test('Dual input: single-input path sends Input 1 only', () => {
+  if (dual.error) throw dual.error;
+  const [voice, music] = dual.single.levels;
+  assert(voice > HEARD_DB && music < HEARD_DB, describeLevels(dual.single));
+  return describeLevels(dual.single);
+});
+
+await test('Dual input: mixer output carries both inputs', () => {
+  if (dual.error) throw dual.error;
+  const [voice, music] = dual.mixed.levels;
+  assert(voice > HEARD_DB && music > HEARD_DB, describeLevels(dual.mixed));
+  return describeLevels(dual.mixed);
+});
+
+await test('Dual input: swapping to the mixer keeps the Opus fmtp and bitrate ceiling', () => {
+  if (dual.error) throw dual.error;
+  const { single, mixed } = dual;
+  assert(mixed.fmtp === single.fmtp, `fmtp changed: "${single.fmtp}" -> "${mixed.fmtp}"`);
+  assert(mixed.maxBitrate === SEND_BITRATE_BPS, `maxBitrate is ${mixed.maxBitrate}`);
+  assert(mixed.kbps > 96, describeLevels(mixed));
+  return `${mixed.fmtp}; ${mixed.kbps.toFixed(0)} kbps`;
+});
+
+await test('Dual input: Input 2 off returns to Input 1 only', () => {
+  if (dual.error) throw dual.error;
+  const [voice, music] = dual.off.levels;
+  assert(voice > HEARD_DB && music < HEARD_DB, describeLevels(dual.off));
+  return describeLevels(dual.off);
+});
+
 // ---------------------------------------------------------------- report
 
 const failed = results.filter(r => !r.pass).length;

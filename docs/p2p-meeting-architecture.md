@@ -100,6 +100,7 @@ The app also manages local device selection and remote audio output tuning:
 
 - microphones and webcams are enumerated via `enumerateDevices()`
 - local audio/video tracks are selected with `getUserMedia()`
+- an optional second audio input (Input 2, music) is mixed with the microphone in Web Audio and sent as one track; with Input 2 off the raw microphone track is sent directly (see "Two audio inputs" in [audio-video-parameters.md](audio-video-parameters.md))
 - the remote audio is run through a Web Audio graph for EQ, mute, and volume control before being routed to the selected output device
 - `speakerOutput` uses `setSinkId()` when supported by the browser
 

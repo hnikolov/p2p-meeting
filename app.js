@@ -180,6 +180,16 @@ const mainVideoLabel = document.getElementById('mainVideoLabel');
 const pipVideoLabel = document.getElementById('pipVideoLabel');
 const pipCard = document.getElementById('pipCard');
 const audioSource = document.getElementById('audioSource');
+const musicSource = document.getElementById('musicSource');
+const musicInputControls = document.getElementById('musicInputControls');
+const voiceFilterInputs = Array.from(document.querySelectorAll('#voiceFilterToggles input'));
+const musicFilterInputs = Array.from(document.querySelectorAll('#musicFilterToggles input'));
+const voiceGain = document.getElementById('voiceGain');
+const musicGain = document.getElementById('musicGain');
+const voiceGainValue = document.getElementById('voiceGainValue');
+const musicGainValue = document.getElementById('musicGainValue');
+const voiceMuteBtn = document.getElementById('voiceMuteBtn');
+const musicMuteBtn = document.getElementById('musicMuteBtn');
 const videoSource = document.getElementById('videoSource');
 const speakerOutput = document.getElementById('speakerOutput');
 const speakerVolume = document.getElementById('speakerVolume');
@@ -204,7 +214,7 @@ const sizeBtn = document.getElementById('sizeBtn');
 const appVersionText = document.getElementById('appVersion');
 const elapsedTimeText = document.getElementById('elapsedTime');
 
-const APP_VERSION = 'v0.6.2';
+const APP_VERSION = 'v0.7.0';
 const ROOM_KEY_STORAGE_KEY = 'p2p-meeting:last-room-key';
 const PIP_LAYOUT_STORAGE_KEY = 'p2p-meeting:pip-layout-v1';
 const DEVICE_SETTINGS_STORAGE_KEY = 'p2p-meeting:device-settings-v1';
@@ -351,9 +361,8 @@ function startVideoTrackTelemetry() {
 startVideoTrackTelemetry();
 
 // STREAM SETTINGS START
-function getAudioFilterInputState() {
-  const filterInputs = Array.from(document.querySelectorAll('#microphoneDeviceSelector .device-toggle input')).slice(0, 3);
-
+// filterInputs: the Echo Cancel / Noise Suppress / Auto Gain checkboxes of one input.
+function getAudioFilterInputState(filterInputs = voiceFilterInputs) {
   return {
     echoCancellation: filterInputs[0] ? filterInputs[0].checked : true,
     noiseSuppression: filterInputs[1] ? filterInputs[1].checked : true,
@@ -418,20 +427,18 @@ function buildVideoConstraints(deviceId = null) {
   return constraints;
 }
 
-function buildAudioConstraints(deviceId = null, fallback = false) {
+function buildAudioConstraints(deviceId = null, fallback = false, filterInputs = voiceFilterInputs) {
   const captureConfig = {
-    ...getAudioFilterInputState(),
+    ...getAudioFilterInputState(filterInputs),
     channelCount: { ideal: parseChannelCountFromUi(), max: parseChannelCountFromUi() },
     sampleRate: { ideal: parseSampleRateFromUi() },
     sampleSize: { ideal: parseBitDepthFromUi() }
   };
 
   if (fallback) {
-    const fallbackConfig = {
-      echoCancellation: true,
-      noiseSuppression: true,
-      autoGainControl: true
-    };
+    // Drops only the format hints; the input keeps its own filter choice
+    // (a music input must not fall back to voice processing).
+    const fallbackConfig = getAudioFilterInputState(filterInputs);
 
     if (deviceId) {
       fallbackConfig.deviceId = { exact: deviceId };
@@ -481,13 +488,13 @@ function applyAudioSenderEncodingPreferences(audioSender) {
     .catch(err => console.warn('Audio sender bitrate tuning skipped by browser:', err));
 }
 
-async function getAudioInputStream(deviceId = null) {
-  const primaryConstraints = buildAudioConstraints(deviceId, false);
+async function getAudioInputStream(deviceId = null, filterInputs = voiceFilterInputs) {
+  const primaryConstraints = buildAudioConstraints(deviceId, false, filterInputs);
 
   try {
     return await navigator.mediaDevices.getUserMedia({ audio: primaryConstraints });
   } catch (err) {
-    const fallbackConstraints = buildAudioConstraints(deviceId, true);
+    const fallbackConstraints = buildAudioConstraints(deviceId, true, filterInputs);
     return await navigator.mediaDevices.getUserMedia({ audio: fallbackConstraints });
   }
 }
@@ -519,13 +526,8 @@ async function executeAutomatedAudioSwap() {
     newAudioTrack.enabled = !isCurrentlyMuted;
     localStream.addTrack(newAudioTrack);
 
-    if (peerConnection) {
-      const audioSender = peerConnection.getSenders().find(sender => sender.track && sender.track.kind === 'audio');
-      if (audioSender) {
-        await audioSender.replaceTrack(newAudioTrack);
-        applyAudioSenderEncodingPreferences(audioSender);
-      }
-    }
+    syncLocalMixer();
+    await sendSelectedAudioTrack();
 
     webRtcDebugger.start(peerConnection, localStream);
     await pushAudioEncodingParameters();
@@ -655,18 +657,128 @@ async function applyAudioSourceById(audioDeviceId = null) {
 
   localStream.addTrack(newAudioTrack);
 
-  if (peerConnection) {
-    const senders = peerConnection.getSenders();
-    const audioSender = senders.find(s => s.track && s.track.kind === 'audio');
-    if (audioSender) {
-      await audioSender.replaceTrack(newAudioTrack);
-      applyAudioSenderEncodingPreferences(audioSender);
-      await pushAudioEncodingParameters();
-    }
-  }
+  syncLocalMixer();
+  await sendSelectedAudioTrack();
+  await pushAudioEncodingParameters();
 
   webRtcDebugger.start(peerConnection, localStream);
 }
+
+// LOCAL MIXER START
+// Input 2 (music) is mixed with Input 1 (voice) in Web Audio and sent as one
+// track. The mixer exists only while Input 2 is on; with Input 2 off the raw
+// Input 1 track goes straight to the sender, exactly the single-input path.
+let musicInputTrack = null;
+let localMixer = null; // { destination, inputs: [{ source, gain }] }, Input 1 first
+
+// The track the audio sender should carry right now.
+function getSentAudioTrack() {
+  if (localMixer) return localMixer.destination.stream.getAudioTracks()[0];
+  return localStream ? localStream.getAudioTracks()[0] || null : null;
+}
+
+// Puts getSentAudioTrack() on the audio sender (replaceTrack, no renegotiation).
+async function sendSelectedAudioTrack() {
+  if (!peerConnection) return;
+
+  const audioSender = peerConnection.getSenders().find(sender => sender.track && sender.track.kind === 'audio');
+  const track = getSentAudioTrack();
+  if (!audioSender || !track || audioSender.track === track) return;
+
+  await audioSender.replaceTrack(track);
+  applyAudioSenderEncodingPreferences(audioSender);
+}
+
+// Main Mute mutes everything: the raw Input 1 track and the mixer output.
+function syncMainMute() {
+  const enabled = muteBtn.getAttribute('data-muted') !== 'true';
+  const voiceTrack = localStream ? localStream.getAudioTracks()[0] : null;
+  const mixedTrack = localMixer ? localMixer.destination.stream.getAudioTracks()[0] : null;
+
+  [voiceTrack, mixedTrack].forEach(track => {
+    if (track) track.enabled = enabled;
+  });
+}
+
+// Per-input gain (0-200 %) and mute; only applied while the mixer exists.
+function syncMixerGains() {
+  const controls = [
+    [voiceGain, voiceGainValue, voiceMuteBtn],
+    [musicGain, musicGainValue, musicMuteBtn]
+  ];
+
+  controls.forEach(([slider, valueLabel, muteButton], index) => {
+    valueLabel.textContent = `${slider.value}%`;
+
+    const input = localMixer ? localMixer.inputs[index] : null;
+    if (!input) return;
+
+    const level = muteButton.getAttribute('data-muted') === 'true' ? 0 : Number(slider.value) / 100;
+    input.gain.gain.setTargetAtTime(level, input.gain.context.currentTime, 0.015);
+  });
+}
+
+// (Re)connects the mixer to the current Input 1 and Input 2 tracks, or removes
+// it when Input 2 is off. The output track stays the same while the mixer
+// exists, so the sender only switches track when the mixer appears or goes.
+function syncLocalMixer() {
+  const voiceTrack = localStream ? localStream.getAudioTracks()[0] : null;
+  const audioContext = musicInputTrack && voiceTrack ? getOrCreateAudioContext() : null;
+
+  if (localMixer) {
+    localMixer.inputs.forEach(({ source, gain }) => {
+      source.disconnect();
+      gain.disconnect();
+    });
+    localMixer.inputs = [];
+  }
+
+  if (!audioContext) {
+    if (localMixer) {
+      localMixer.destination.stream.getTracks().forEach(track => track.stop());
+      localMixer = null;
+    }
+    return;
+  }
+
+  if (!localMixer) {
+    localMixer = { destination: audioContext.createMediaStreamDestination(), inputs: [] };
+  }
+
+  localMixer.destination.channelCount = parseChannelCountFromUi();
+  localMixer.inputs = [voiceTrack, musicInputTrack].map(track => {
+    const source = audioContext.createMediaStreamSource(new MediaStream([track]));
+    const gain = audioContext.createGain();
+    source.connect(gain).connect(localMixer.destination);
+    return { source, gain };
+  });
+
+  // A suspended context would send silence.
+  resumeSharedAudioContext();
+  syncMixerGains();
+  syncMainMute();
+}
+
+// Starts Input 2 on deviceId, or turns it off when deviceId is empty.
+async function applyMusicInput(deviceId) {
+  if (musicInputTrack) {
+    musicInputTrack.stop();
+    musicInputTrack = null;
+  }
+
+  try {
+    if (deviceId && localStream) {
+      const stream = await getAudioInputStream(deviceId, musicFilterInputs);
+      musicInputTrack = stream.getAudioTracks()[0] || null;
+    }
+  } finally {
+    musicInputControls.hidden = !musicInputTrack;
+    syncLocalMixer();
+    await sendSelectedAudioTrack();
+    webRtcDebugger.setMusicInputTrack(musicInputTrack);
+  }
+}
+// LOCAL MIXER END
 // STREAM SETTINGS END
 
 function updateViewportLayoutMetrics() {
@@ -766,7 +878,15 @@ function persistDeviceSettings() {
         bitDepth: (audioBitDepth && audioBitDepth.value) || '16-bit',
         channels: (audioChannels && audioChannels.value) || 'Mono',
         bitrateCeiling: (audioBitrateCeiling && audioBitrateCeiling.value) || '256 kbps',
-        filters: getAudioFilterInputState()
+        filters: getAudioFilterInputState(),
+        music: {
+          deviceId: musicSource.value,
+          filters: getAudioFilterInputState(musicFilterInputs),
+          voiceGain: voiceGain.value,
+          musicGain: musicGain.value,
+          voiceMuted: voiceMuteBtn.getAttribute('data-muted') === 'true',
+          musicMuted: musicMuteBtn.getAttribute('data-muted') === 'true'
+        }
       },
       video: {
         resolution: (videoResolution && videoResolution.value) || '360p',
@@ -780,6 +900,17 @@ function persistDeviceSettings() {
   } catch {
     // Ignore storage failures.
   }
+}
+
+// Input 2's device is applied once the device list is known (see init()).
+let savedMusicDeviceId = '';
+
+function restoreAudioFilterInputState(filterInputs, filterState) {
+  ['echoCancellation', 'noiseSuppression', 'autoGainControl'].forEach((key, index) => {
+    if (typeof filterState[key] === 'boolean' && filterInputs[index]) {
+      filterInputs[index].checked = filterState[key];
+    }
+  });
 }
 
 function restoreDeviceSettings() {
@@ -797,16 +928,16 @@ function restoreDeviceSettings() {
     setSelectValueIfPresent(audioChannels, audioSettings.channels);
     setSelectValueIfPresent(audioBitrateCeiling, audioSettings.bitrateCeiling);
 
-    const filterInputs = Array.from(document.querySelectorAll('#microphoneDeviceSelector .device-toggle input')).slice(0, 3);
-    if (typeof filterState.echoCancellation === 'boolean' && filterInputs[0]) {
-      filterInputs[0].checked = filterState.echoCancellation;
-    }
-    if (typeof filterState.noiseSuppression === 'boolean' && filterInputs[1]) {
-      filterInputs[1].checked = filterState.noiseSuppression;
-    }
-    if (typeof filterState.autoGainControl === 'boolean' && filterInputs[2]) {
-      filterInputs[2].checked = filterState.autoGainControl;
-    }
+    restoreAudioFilterInputState(voiceFilterInputs, filterState);
+
+    const musicSettings = audioSettings.music && typeof audioSettings.music === 'object' ? audioSettings.music : {};
+    restoreAudioFilterInputState(musicFilterInputs, musicSettings.filters || {});
+    savedMusicDeviceId = typeof musicSettings.deviceId === 'string' ? musicSettings.deviceId : '';
+    if (musicSettings.voiceGain) voiceGain.value = musicSettings.voiceGain;
+    if (musicSettings.musicGain) musicGain.value = musicSettings.musicGain;
+    voiceMuteBtn.setAttribute('data-muted', musicSettings.voiceMuted === true);
+    musicMuteBtn.setAttribute('data-muted', musicSettings.musicMuted === true);
+    syncMixerGains();
 
     setSelectValueIfPresent(videoResolution, videoSettings.resolution);
     setSelectValueIfPresent(videoFps, videoSettings.fps);
@@ -1175,6 +1306,7 @@ function syncCallButtonMode() {
 
 function setDeviceControlsEnabled(enabled) {
   audioSource.disabled = !enabled;
+  musicSource.disabled = !enabled;
   videoSource.disabled = !enabled;
   muteBtn.disabled = !enabled;
   camBtn.disabled = !enabled;
@@ -1190,6 +1322,7 @@ function syncSelectedDeviceTitles() {
   const audioLabel = audioSource.selectedOptions[0] ? audioSource.selectedOptions[0].text : '';
   const videoLabel = videoSource.selectedOptions[0] ? videoSource.selectedOptions[0].text : '';
   audioSource.title = audioLabel;
+  musicSource.title = musicSource.selectedOptions[0] ? musicSource.selectedOptions[0].text : '';
   videoSource.title = videoLabel;
 }
 
@@ -1465,8 +1598,10 @@ async function applySpeakerOutputSelection() {
 async function discoverDevices() {
   const devices = await navigator.mediaDevices.enumerateDevices();
 
+  const selectedMusicDeviceId = musicSource.value || savedMusicDeviceId;
   audioSource.innerHTML = '';
   videoSource.innerHTML = '';
+  musicSource.length = 1; // keep "Off"
 
   // Same 'default'/'communications' alias duplication as audiooutput applies
   // to audioinput devices on Windows/Chrome; drop those aliases here too.
@@ -1480,6 +1615,7 @@ async function discoverDevices() {
         option.text = device.label || `Microphone ${audioSource.length + 1}`;
         option.title = option.text;
         audioSource.appendChild(option);
+        musicSource.appendChild(option.cloneNode(true));
       } else if (device.kind === 'videoinput') {
         option.text = device.label || `Camera ${videoSource.length + 1}`;
         option.title = option.text;
@@ -1487,6 +1623,7 @@ async function discoverDevices() {
       }
     });
 
+  setSelectValueIfPresent(musicSource, selectedMusicDeviceId);
   populateSpeakerOutputs();
   setDeviceControlsEnabled(true);
   syncSelectedDeviceTitles();
@@ -1511,6 +1648,12 @@ async function init() {
     localVideo.srcObject = localStream;
 
     await discoverDevices();
+    if (musicSource.value) {
+      await applyMusicInput(musicSource.value).catch(err => {
+        console.warn('Input 2 could not be restored:', err);
+        musicSource.value = '';
+      });
+    }
     setCallButtonsEnabled(true);
     syncCallButtonMode();
     setPipControlsEnabled(true);
@@ -1581,7 +1724,7 @@ function setElapsedTimerMode(mode) {
 
 // Adds the local tracks (with our encoding preferences) to a new peer connection.
 function attachLocalMedia(pc) {
-  const audioTrack = localStream.getAudioTracks()[0];
+  const audioTrack = getSentAudioTrack();
   const videoTrack = localStream.getVideoTracks()[0];
 
   if (audioTrack) {
@@ -1727,8 +1870,8 @@ muteBtn.addEventListener('click', () => {
   const audioTracks = localStream.getAudioTracks();
   if (audioTracks.length > 0) {
     const isMuted = muteBtn.getAttribute('data-muted') === 'true';
-    audioTracks[0].enabled = isMuted;
     muteBtn.setAttribute('data-muted', !isMuted);
+    syncMainMute();
     updateToggleButtonVisuals();
   }
 });
@@ -1845,9 +1988,12 @@ const audioSettingsControls = [
   audioSampleRate,
   audioBitDepth,
   audioChannels,
-  ...Array.from(document.querySelectorAll('#microphoneDeviceSelector .device-toggle input')).slice(0, 3),
+  ...voiceFilterInputs,
   audioBitrateCeiling
 ];
+
+// Shared by both inputs: a change re-captures Input 2 as well.
+const sharedCaptureControls = [audioSampleRate, audioBitDepth, audioChannels];
 
 const videoSettingsControls = [
   videoResolution,
@@ -1868,6 +2014,51 @@ audioSettingsControls.filter(Boolean).forEach(control => {
     }
 
     await executeAutomatedAudioSwap();
+
+    if (musicInputTrack && sharedCaptureControls.includes(control)) {
+      await applyMusicInputFromUi();
+    }
+  });
+});
+
+async function applyMusicInputFromUi() {
+  try {
+    await applyMusicInput(musicSource.value);
+  } catch (err) {
+    console.error('Failed to switch Input 2:', err);
+    musicSource.value = '';
+    syncSelectedDeviceTitles();
+    alert('Could not use the selected hardware as Input 2.');
+  }
+}
+
+musicSource.addEventListener('change', async () => {
+  syncSelectedDeviceTitles();
+  collapseDeviceSelector(musicSource);
+  if (!localStream) return;
+  await applyMusicInputFromUi();
+  persistDeviceSettings();
+});
+
+musicFilterInputs.forEach(control => {
+  control.addEventListener('change', async () => {
+    persistDeviceSettings();
+    if (musicInputTrack) {
+      await applyMusicInputFromUi();
+    }
+  });
+});
+
+[voiceGain, musicGain].forEach(slider => {
+  slider.addEventListener('input', syncMixerGains);
+  slider.addEventListener('change', persistDeviceSettings);
+});
+
+[voiceMuteBtn, musicMuteBtn].forEach(button => {
+  button.addEventListener('click', () => {
+    button.setAttribute('data-muted', button.getAttribute('data-muted') !== 'true');
+    syncMixerGains();
+    persistDeviceSettings();
   });
 });
 

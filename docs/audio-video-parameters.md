@@ -38,6 +38,34 @@ There are two relevant layers:
 | `jitter`                      | Network        | Incoming | Packet-arrival variation in seconds            |
 | `packetsLost`                 | Network        | Incoming | Number of lost audio packets                   |
 
+## Two audio inputs (Input 2, local mix)
+
+The microphone panel has **Input 1 (voice)** and an optional **Input 2 (music)**, for example a voice mic plus a
+guitar multi-effects unit connected over USB. Input 2 is `Off` by default.
+
+- **Input 2 off:** the raw Input 1 track goes straight to the audio sender. No Web Audio on the send path, no added
+  latency. This is the single-input path.
+- **Input 2 on:** both inputs are captured separately and mixed in the shared `AudioContext`
+  (Input 1 → gain, Input 2 → gain → one `MediaStreamDestination`). The mixer output replaces the raw track on the
+  sender with `replaceTrack()`: no renegotiation and no signaling change, so peers on older versions still hear
+  the mix. Turning Input 2 off removes the mixer and puts the raw Input 1 track back.
+- Code: `LOCAL MIXER` section in `app.js` (`applyMusicInput`, `syncLocalMixer`, `sendSelectedAudioTrack`).
+  The debug HUD (`D`) shows Input 2's capture settings and the send path (`DIRECT` or `MIXER`).
+
+Settings per input vs shared:
+
+| Setting | Scope | Why |
+|---|---|---|
+| Device, Echo Cancel, Noise Suppress, Auto Gain | Per input | Voice needs the filters on; music needs them off (Input 2 defaults to all off) |
+| Gain (0–200 %), Mute | Per input, shown while Input 2 is on | The sender sets the balance; the main Mute button still mutes everything |
+| Samples, Bit Depth, Channels | Shared | Capture hints for both inputs. Each input is resampled into the mixer (32-bit float), and WebRTC encodes 16-bit / 48 kHz, so per-input formats would make no difference. Channels also sets the mixer's output channel count. |
+| Bitrate Ceiling | Shared | There is one encoded track |
+
+Notes:
+
+- Use a **wired or USB mic/headset**, not Bluetooth: a Bluetooth headset with its mic in use switches to call-quality mono audio in both directions.
+- Mute Input 1 while playing if the room is loud (its noise suppression garbles speech over music).
+
 ## Opus SDP parameters
 
 Opus `a=fmtp` parameters describe what a peer wants to **receive**. `tuneOpusSdp()` in `meeting-session.js`

@@ -54,7 +54,9 @@ class WebRTCDebugger {
         Auto Gain  : <span id="hud-audio-agc">-</span><br>
         Sample Rate: <span id="hud-audio-rate">-</span><br>
         Sample Size: <span id="hud-audio-size">-</span><br>
-        Channels   : <span id="hud-audio-channels">-</span>
+        Channels   : <span id="hud-audio-channels">-</span><br>
+        Input 2    : <span id="hud-audio-in2">-</span><br>
+        Send Path  : <span id="hud-audio-path">-</span>
       </div>
 
       <div style="margin-bottom: 8px;">
@@ -162,6 +164,16 @@ class WebRTCDebugger {
         this.updateDOMText('hud-audio-rate', s.sampleRate ? `${s.sampleRate} Hz` : '-');
         this.updateDOMText('hud-audio-size', s.sampleSize ? `${s.sampleSize} bits` : '-');
         this.updateDOMText('hud-audio-channels', s.channelCount ? `${s.channelCount} Channel(s)` : '-');
+
+        // Input 2 (music) settings, and whether the sender carries the raw
+        // Input 1 track (DIRECT) or the local mixer output (MIXER).
+        const m = this.musicInputTrack && this.musicInputTrack.readyState === 'live' ? this.musicInputTrack.getSettings() : null;
+        this.updateDOMText('hud-audio-in2', m
+          ? `EC ${!!m.echoCancellation} / NS ${!!m.noiseSuppression} / AGC ${!!m.autoGainControl}, ${m.sampleRate ?? '-'} Hz, ${m.channelCount ?? '-'} ch`
+          : 'Off');
+        const txTrack = peerConnection ? peerConnection.getSenders().map(sender => sender.track).find(track => track && track.kind === 'audio') : null;
+        const path = !txTrack ? 'NOT SENDING' : txTrack === t ? 'DIRECT (Input 1)' : 'MIXER (Input 1 + Input 2)';
+        this.updateDOMText('hud-audio-path', path, txTrack === t ? '#00ff66' : '#ffcc00');
       }
 
       // 2. EVALUATE LOCAL VIDEO HARDWARE
@@ -256,6 +268,11 @@ class WebRTCDebugger {
   // is consumed via Web Audio instead of an HTMLMediaElement.
   setRemoteAudioAnalyser(analyserNode) {
     this.remoteAnalyserNode = analyserNode;
+  }
+
+  // Called by app.js with the Input 2 (music) capture track, or null when Input 2 is off.
+  setMusicInputTrack(track) {
+    this.musicInputTrack = track;
   }
 
   #computeRms(analyserNode) {
